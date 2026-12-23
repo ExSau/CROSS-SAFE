@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Cross Safe!</title>
+<meta name="claude:search" content="A 2D road-safety game for children. Walk across a street using a traffic light or a zebra crossing, look right and left, raise your hand, earn coins and dress up your character in a shop. Similar to a pedestrian safety trainer.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#cfe9ff;--ink:#1d2b3a;--card:#fff;--acc:#2f7dff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f2133;--ink:#eaf2fb;--card:#1b2f44;--acc:#5b9bff}}
+:root[data-theme=dark]{--bg:#0f2133;--ink:#eaf2fb;--card:#1b2f44;--acc:#5b9bff}
+*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--ink);font:16px/1.4 "Trebuchet MS",system-ui,sans-serif}
+#app{max-width:820px;margin:0 auto;padding:8px;position:relative}
+#hud{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:6px}
+canvas{width:100%;height:auto;display:block;border-radius:14px;touch-action:none}
+.b,#dpad button{background:var(--acc);color:#fff;border:0;border-radius:12px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+.b:active,#dpad button:active{transform:scale(.95)}.b.alt{background:#8a94a3}
+#ctrl{display:flex;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap}
+#dpad,#acts{display:flex;gap:6px;flex-wrap:wrap}#dpad button{width:46px;padding:10px 0;background:#4a5a70}
+.pulse{animation:p .6s infinite alternate;outline:4px solid #ffd23f}@keyframes p{to{transform:scale(1.1)}}
+#toast{position:absolute;left:50%;top:70px;transform:translateX(-50%);background:#ffd23f;color:#222;padding:8px 16px;border-radius:20px;font-weight:700;display:none;z-index:3}
+#panel{position:absolute;inset:0;background:rgba(10,20,35,.6);display:flex;align-items:center;justify-content:center;z-index:5;border-radius:14px}
+#panel[hidden]{display:none}
+.card{background:var(--card);border-radius:18px;padding:18px;width:min(92%,440px);max-height:92%;overflow:auto;text-align:center}
+.card h2{margin:0 0 8px}#pbtn{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#panel.intro{background:transparent;align-items:flex-end}#panel.intro h2,#panel.intro #pb{display:none}#panel.intro .card{background:transparent;margin-bottom:10px}#panel.intro .b{font-size:22px;padding:14px;animation:p 1s infinite alternate}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0;text-align:left}.grid .b{font-size:14px;padding:8px}
+.grid .b.on{background:#2eaa5a}.grid .b.lock{background:#8a94a3}
+li{text-align:left}ul{padding-left:20px}
+</style></head><body>
+<div id="app">
+ <div id="hud"><b id="lvl"></b><b id="coins"></b><button class="b" id="btnHint" data-act="hint">💡 Hint</button></div>
+ <canvas id="c" width="800" height="500"></canvas>
+ <div id="ctrl">
+  <div id="dpad"><button data-d="-1,0">◀</button><button data-d="0,-1">▲</button><button data-d="0,1">▼</button><button data-d="1,0">▶</button></div>
+  <div id="acts"><button class="b" id="btnL" data-act="lookL">👀 Look left (Q)</button><button class="b" id="btnR" data-act="lookR">Look right 👀 (E)</button><button class="b" id="btnHand" data-act="hand">✋ Hand (H)</button></div>
+ </div>
+ <div id="toast"></div>
+ <div id="panel" hidden><div class="card"><h2 id="pt"></h2><div id="pb"></div><div id="pbtn"></div></div></div>
+</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+
+/* ===== 1. CONFIG: all tunable numbers and content live here ===== */
+const CFG={
+  W:800,H:500,curbY:330,goalY:110,zebra:{x1:340,x2:460},hideBelow:352,
+  lanes:[{id:'far',cy:175,dir:1,stop:334},{id:'near',cy:245,dir:-1,stop:466}], // driving on the left: near lane traffic comes from the RIGHT
+  van:{x:490,y:288,w:110,h:34},blind:{x1:490,x2:700},   // parked van hides the near lane from a child standing back
+  walk:85,run:170,handTime:8,
+  phases:[['green',9],['yellow',3],['red',8]],
+  levels:[ // per-level settings: signal light?, parked van?, gap=[min,range] seconds between cars, spd=[min,range], rush=red-light-runner chance, brake=car braking power, wx=weather
+    {name:'Level 1 · Easy traffic light',signal:1,van:0,gap:[3,3],spd:[90,25],rush:0,brake:420,tip:'Wait for green, then look right and left.'},
+    {name:'Level 2 · Easy zebra crossing',signal:0,van:0,gap:[3,3],spd:[90,25],rush:0,brake:420,tip:'Raise your hand so the cars stop.'},
+    {name:'Level 3 · Light + parked van',signal:1,van:1,gap:[2.2,2.5],spd:[110,40],rush:.25,brake:420,tip:'A van blocks your view. Step to the edge and look.'},
+    {name:'Level 4 · Zebra + parked van',signal:0,van:1,gap:[2.2,2.5],spd:[110,40],rush:0,brake:420,tip:'Step to the edge, look, then raise your hand.'},
+    {name:'Level 5 · Busy light',signal:1,van:1,gap:[1.6,2],spd:[120,40],rush:.4,brake:420,tip:'Busy road! Some cars may not stop.'},
+    {name:'Level 6 · Busy zebra',signal:0,van:1,gap:[1.4,1.8],spd:[120,45],rush:0,brake:420,tip:'Lots of cars. Signal early and wait until they stop.'},
+    {name:'Level 7 · Rainy day',signal:1,van:1,gap:[1.8,2],spd:[120,40],rush:.35,brake:240,wx:'rain',tip:'Rain! Cars need more room to stop.'},
+    {name:'Level 8 · Night zebra',signal:0,van:1,gap:[1.8,2],spd:[120,40],rush:0,brake:420,wx:'night',tip:'It is dark. Wait until cars have really stopped.'},
+    {name:'Level 9 · Rainy night',signal:1,van:1,gap:[1.5,1.8],spd:[125,45],rush:.4,brake:240,wx:'both',tip:'Rain and darkness: be extra careful!'}],
+  tops:[{id:'tee',name:'T-shirt',icon:'👕',price:0,col:'#4aa3ff'},{id:'uni',name:'School uniform',icon:'🎽',price:30,col:'#f4f4f4',stripe:'#d33'},
+        {id:'hivis',name:'Safety jacket',icon:'🦺',price:50,col:'#d5ff2e',stripe:'#b8b8b8'},{id:'rain',name:'Raincoat',icon:'🧥',price:40,col:'#ffcc33'}],
+  accs:[{id:'hat',name:'Hat',icon:'🧢',price:20},{id:'bag',name:'Cute backpack',icon:'🎒',price:25},{id:'shoes',name:'Light-up shoes',icon:'👟',price:35},
+        {id:'glasses',name:'Glasses',icon:'👓',price:20},{id:'helmet',name:'Bike helmet',icon:'⛑️',price:30}]
+};
+
+/* ===== 2. STORE: saved progress (coins + wardrobe) ===== */
+const Store={s:{coins:0,owned:['tee'],top:'tee',acc:[],unlocked:1},
+  load(){try{Object.assign(this.s,JSON.parse(localStorage.getItem('crosssafe')||'{}'))}catch(e){}},
+  save(){try{localStorage.setItem('crosssafe',JSON.stringify(this.s))}catch(e){}}};
+
+/* ===== 3. VOICE: child-friendly spoken guidance ===== */
+const Voice={say(t){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.replace(/[^\w\s,.!?'’-]/g,''));u.rate=.9;u.pitch=1.3;speechSynthesis.speak(u)}catch(e){}},
+  beep(f,d=.12,at=0){try{const A=this.ac||(this.ac=new (window.AudioContext||window.webkitAudioContext)()),o=A.createOscillator(),v=A.createGain();o.type='triangle';o.frequency.value=f;v.gain.value=.15;o.connect(v);v.connect(A.destination);o.start(A.currentTime+at);o.stop(A.currentTime+at+d)}catch(e){}}};
+
+/* ===== 4. INPUT: keyboard + on-screen pad ===== */
+const Input={k:{},pad:[0,0],
+  init(){
+    addEventListener('keydown',e=>{const k=e.key.toLowerCase();this.k[k]=1;const a={q:'lookL',e:'lookR',h:'hand','?':'hint'}[k];if(a)Game.act(a);if(k.startsWith('arrow')||k===' ')e.preventDefault()});
+    addEventListener('keyup',e=>delete this.k[e.key.toLowerCase()]);
+    document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>Game.act(b.dataset.act));
+    document.querySelectorAll('[data-d]').forEach(b=>{const d=b.dataset.d.split(',').map(Number);b.onpointerdown=()=>this.pad=d;b.onpointerup=b.onpointerleave=()=>this.pad=[0,0]});
+  },
+  axis(){const k=this.k;let x=(k.d||k.arrowright?1:0)-(k.a||k.arrowleft?1:0)+this.pad[0],y=(k.s||k.arrowdown?1:0)-(k.w||k.arrowup?1:0)+this.pad[1];const l=Math.hypot(x,y)||1;return[x/l,y/l]},
+  running(){return !!this.k.shift}
+};
+
+/* ===== 5. SIGNAL: pedestrian light cycle ===== */
+const Signal={i:2,t:5,get color(){return CFG.phases[this.i][0]},
+  reset(){this.i=2;this.t=5},
+  update(dt){this.t-=dt;if(this.t<=0){this.i=(this.i+1)%3;this.t=CFG.phases[this.i][1]}}};
+
+/* ===== 6. TRAFFIC: cars, braking, gaps, red-light runners ===== */
+const Traffic={cars:[],timer:1,
+  reset(){this.cars=[];this.timer=1},
+  front(c){return c.dir<0?c.x:c.x+c.w},
+  update(dt,ctx){
+    this.timer-=dt;if(this.timer<=0){this.timer=ctx.lv.gap[0]+Math.random()*ctx.lv.gap[1];this.spawn(ctx)}
+    for(const c of this.cars){
+      const L=c.lane,d=c.dir<0?this.front(c)-L.stop:L.stop-this.front(c);let vt=c.speed;
+      if(!c.rush&&ctx.stop(L)&&((d>=30&&d<230)||(c.v<35&&d>=-4&&d<30)))vt=d<30?0:Math.min(vt,d*1.3);
+      let a=null;for(const o of this.cars)if(o!==c&&o.lane===L&&c.dir*(o.x-c.x)>0&&(!a||Math.abs(o.x-c.x)<Math.abs(a.x-c.x)))a=o;
+      if(a){const gap=c.dir<0?c.x-(a.x+a.w):a.x-(c.x+c.w);vt=Math.min(vt,Math.max(0,(gap-16)*3))}
+      c.v+=Math.sign(vt-c.v)*Math.min(Math.abs(vt-c.v),(vt<c.v?ctx.lv.brake:160)*dt);c.x+=c.dir*c.v*dt;
+    }
+    this.cars=this.cars.filter(c=>c.x>-130&&c.x<930);
+  },
+  spawn(ctx){
+    const L=CFG.lanes[Math.random()<.5?0:1],x=L.dir<0?840:-80;
+    if(this.cars.some(o=>o.lane===L&&Math.abs(o.x-x)<160))return;
+    const cols=['#e8453c','#f5a623','#3aa655','#8e5bd6','#f4f4f4','#2d9cdb'];
+    this.cars.push({lane:L,dir:L.dir,x,w:80,v:0,speed:ctx.lv.spd[0]+Math.random()*ctx.lv.spd[1],rush:ctx.rushOK&&Math.random()<ctx.lv.rush,col:cols[Math.random()*6|0]});
+  },
+  coming(){return this.cars.some(c=>{const d=c.dir<0?c.x-CFG.zebra.x2:CFG.zebra.x1-(c.x+c.w);return d>-30&&d<320&&c.v>25})},
+  hits(px,py){return this.cars.some(c=>Math.abs(px-(c.x+c.w/2))<c.w/2+7&&Math.abs(py-c.lane.cy)<25)}
+};
+
+/* ===== 7. PLAYER: movement, looking, hand ===== */
+const Player={x:400,y:450,lookDir:0,lookT:0,hand:0,handAge:0,looks:[],ran:false,onRoad:false,entry:null,ranToast:0,
+  reset(){Object.assign(this,{x:400,y:450,lookDir:0,lookT:0,hand:0,handAge:0,looks:[],ran:false,onRoad:false,entry:null})},
+  look(d){this.lookDir=d==='R'?1:-1;this.lookT=.8;this.looks.push({d,t:Game.time});this.looks=this.looks.slice(-6)},
+  looked(d){return this.looks.some(l=>l.d===d&&Game.time-l.t<8)},
+  raise(){this.hand=CFG.handTime;this.handAge=0},
+  update(dt){
+    const [ax,ay]=Input.axis(),run=Input.running(),sp=run?CFG.run:CFG.walk;
+    this.mv=!!(ax||ay);this.x+=ax*sp*dt;this.y+=ay*sp*dt;
+    this.x=Math.max(20,Math.min(780,this.x));this.y=Math.max(60,Math.min(480,this.y));
+    if(this.onRoad)this.x=Math.max(CFG.zebra.x1+12,Math.min(CFG.zebra.x2-12,this.x));
+    if(run&&(ax||ay)&&this.y<CFG.curbY+10&&this.y>CFG.goalY){this.ran=true;if(Game.time>this.ranToast){this.ranToast=Game.time+3;UI.toast('Slow down! Walk calmly on the crosswalk 🚶');Voice.say('Slow down. Walk calmly on the crosswalk.')}}
+    this.lookT=Math.max(0,this.lookT-dt);if(!this.lookT)this.lookDir=0;
+    if(this.hand>0){this.hand-=dt;this.handAge+=dt}
+  }
+};
+
+/* ===== 8. RULES: what counts as safe, and why a crash happened ===== */
+const Rules={
+  mustStop(L){return CFG.levels[Game.lvl].signal?Signal.color!=='red':(Player.hand>0&&Player.handAge>.6)},
+  onEnter(){
+    const lv=CFG.levels[Game.lvl];
+    if(Player.x<CFG.zebra.x1||Player.x>CFG.zebra.x2)return Game.warn('Use the zebra crossing!','Cross only on the zebra stripes, where drivers expect to see you.');
+    if(lv.signal&&Signal.color==='red')return Game.warn('Danger! Red light—please stop and wait on the sidewalk!','Danger! Red light. Please stop and wait on the sidewalk!');
+    Player.entry={light:Signal.color,R:Player.looked('R'),L:Player.looked('L'),hand:Player.hand>0};Player.onRoad=true;
+  },
+  crashReason(){
+    const e=Player.entry||{},lv=CFG.levels[Game.lvl];
+    if(!e.R)return 'Watch out! You forgot to look to the right before stepping out.';
+    if(!e.L)return 'Watch out! You forgot to look to the left before stepping out.';
+    if(!lv.signal&&!e.hand)return 'Oops! The drivers did not know you wanted to cross. Raise your hand so they stop!';
+    if(lv.signal&&e.light==='yellow')return 'Oops! The light was yellow. Make sure every car has fully stopped before you step out.';
+    return 'Oops! A car was still coming. Wait until every car has fully stopped, then walk.';
+  },
+  score(){
+    const e=Player.entry||{},lv=CFG.levels[Game.lvl],rows=[];
+    rows.push([lv.signal?'Obeyed the traffic light':'Raised your hand to signal drivers',(lv.signal?e.light!=='red':e.hand)?50:0]);
+    rows.push(['Checked right and left',e.R&&e.L?30:0]);
+    rows.push(['Walked calmly (no running)',Player.ran?0:20]);
+    return rows;
+  }
+};
+
+/* ===== 9. HINT: arrows, highlighted button, text + voice ===== */
+const Hint={
+  compute(){
+    const lv=CFG.levels[Game.lvl],p=Player;
+    if(p.onRoad)return{text:'Keep walking calmly to the other side!',arrows:1};
+    if(lv.van&&p.y>CFG.hideBelow+25)return{text:'The parked van hides the cars. Walk to the edge of the sidewalk to see past it.',arrows:1};
+    if(lv.signal&&Signal.color==='red')return{text:'The signal is red. Stop and wait on the sidewalk until it turns green.'};
+    if(!p.looked('R'))return{text:'Look right first! Cars come from the right.',btn:'btnR'};
+    if(!p.looked('L'))return{text:'Now look left.',btn:'btnL'};
+    if(!lv.signal&&!(p.hand>0))return{text:'Raise your hand so drivers can see you and stop.',btn:'btnHand'};
+    if(Traffic.coming())return{text:'A car is still coming. Wait until it has fully stopped. Check right again.',btn:'btnR'};
+    return{text:lv.signal?'Look at the signal! It is '+Signal.color+'. Everything is clear, so start walking.':'All clear! Walk across the zebra crossing.',arrows:1};
+  },
+  show(){const h=this.compute();Game.hintT=5;Game.hint=h;this.clear();if(h.btn)$(h.btn).classList.add('pulse');UI.toast('💡 '+h.text);Voice.say(h.text)},
+  clear(){['btnL','btnR','btnHand'].forEach(i=>$(i).classList.remove('pulse'))}
+};
+
+/* ===== 10. RENDER: everything drawn on the canvas ===== */
+const cv=$('c'),g=cv.getContext('2d');
+const Render={
+  rr(c,x,y,w,h,r){c.beginPath();c.roundRect(x,y,w,h,r);c.fill()},
+  kid(c,x,y,s,o){ // outfit comes from Store, so it carries into every level
+    const S=Store.s,top=CFG.tops.find(t=>t.id===S.top)||CFG.tops[0],has=id=>S.acc.includes(id);
+    c.save();c.translate(x,y);c.scale(s,s);
+    if(has('bag')){c.fillStyle='#e0558a';this.rr(c,-10,-20,20,13,4)}
+    const sw=o.mv?Math.sin((o.t||0)*12)*2.2:0;c.fillStyle='#35507a';c.fillRect(-5,-5+sw,4,5);c.fillRect(1,-5-sw,4,5);
+    c.fillStyle=has('shoes')?(Math.floor((o.t||0)*6)%2?'#ff4df0':'#4dfff0'):'#222';c.fillRect(-6,-1+sw,5,2.5);c.fillRect(1,-1-sw,5,2.5);
+    c.fillStyle=top.col;this.rr(c,-7,-19,14,15,4);
+    if(top.stripe){c.fillStyle=top.stripe;c.fillRect(-7,-13,14,2)}
+    c.fillStyle=top.col;c.fillRect(-10,-18,3,9);o.hand?c.fillRect(7,-30,3,13):c.fillRect(7,-18,3,9);
+    c.fillStyle='#f2c9a0';c.fillRect(-10,-10,3,2.5);c.fillRect(7,o.hand?-32:-10,3,2.5);
+    c.beginPath();c.arc(0,-25,7,0,7);c.fill();
+    c.fillStyle='#3b2a20';c.beginPath();c.arc(0,-25,7,Math.PI,0);c.fill();
+    const ox=(o.look||0)*2;c.fillStyle='#222';c.fillRect(-3+ox,-26,1.8,2.2);c.fillRect(1.5+ox,-26,1.8,2.2);
+    if(has('glasses')){c.strokeStyle='#111';c.lineWidth=.8;c.beginPath();c.arc(-2.2+ox,-25,2.6,0,7);c.moveTo(5.4+ox,-25);c.arc(2.8+ox,-25,2.6,0,7);c.stroke()}
+    if(has('hat')){c.fillStyle='#e5483f';c.beginPath();c.arc(0,-25,8,Math.PI,0);c.fill();c.fillRect(-10,-26,20,2)}
+    if(has('helmet')){c.fillStyle='#3fb0ff';c.beginPath();c.arc(0,-25,8.5,Math.PI,0);c.fill();c.fillRect(-8.5,-26,17,2)}
+    c.restore();
+  },
+  car(c,k){
+    c.fillStyle=k.col;this.rr(c,k.x,k.lane.cy-18,k.w,36,8);
+    c.fillStyle='#1c2a3a';const f=k.dir<0?k.x+10:k.x+k.w-34;c.fillRect(f,k.lane.cy-13,24,26);c.fillRect(k.dir<0?k.x+42:k.x+6,k.lane.cy-13,26,26);
+    c.fillStyle='#ffe98a';const hx=k.dir<0?k.x:k.x+k.w-4;c.fillRect(hx,k.lane.cy-15,4,7);c.fillRect(hx,k.lane.cy+8,4,7);
+  },
+  signal(c){
+    c.fillStyle='#222';this.rr(c,296,352,20,56,6);
+    [['red',362],['yellow',380],['green',398]].forEach(([n,y])=>{c.fillStyle=Signal.color===n?{red:'#ff3b30',yellow:'#ffd60a',green:'#34c759'}[n]:'#444';c.beginPath();c.arc(306,y,6,0,7);c.fill()});
+    c.fillStyle='#fff';c.font='bold 13px sans-serif';c.textAlign='center';c.fillText({red:'WAIT',yellow:'CAREFUL',green:'GO'}[Signal.color],306,426);
+  },
+  draw(){
+    const c=g,P=Player,lv=CFG.levels[Game.lvl];c.clearRect(0,0,800,500);if(Game.mode!=='play')return this.intro(c);
+    c.fillStyle='#d8d0bf';c.fillRect(0,0,800,500);c.fillStyle='#5b6068';c.fillRect(0,130,800,200);c.fillStyle='#50555c';c.fillRect(0,285,800,45);
+    c.fillStyle='#b9b2a2';c.fillRect(0,126,800,5);c.fillRect(0,330,800,5);
+    c.strokeStyle='#fff';c.lineWidth=3;c.setLineDash([24,18]);c.beginPath();c.moveTo(0,210);c.lineTo(800,210);c.stroke();c.setLineDash([]);
+    c.fillStyle='rgba(255,255,255,.9)';for(let y=134;y<326;y+=22)c.fillRect(CFG.zebra.x1,y,120,12);
+    this.scenery(c);
+    if(lv.signal)this.signal(c);
+    if(lv.van){c.fillStyle='#e9eef5';this.rr(c,CFG.van.x,CFG.van.y,CFG.van.w,CFG.van.h,6);c.fillStyle='#8aa';c.fillRect(CFG.van.x+80,CFG.van.y+4,24,26)}
+    const behind=lv.van&&P.y>CFG.hideBelow;
+    for(const k of Traffic.cars){if(behind&&k.lane.id==='near'&&k.x+k.w>CFG.blind.x1&&k.x<CFG.blind.x2)continue;this.render1(k)}
+    if(behind){c.fillStyle='rgba(20,20,40,.18)';c.fillRect(CFG.blind.x1,215,CFG.blind.x2-CFG.blind.x1,70);c.fillStyle='#fff';c.font='bold 13px sans-serif';c.fillText('❓ the van blocks your view',595,252)}
+    if(P.lookDir){c.fillStyle='rgba(255,230,80,.25)';c.beginPath();c.moveTo(P.x,P.y-24);c.lineTo(P.x+P.lookDir*420,P.y-24-60);c.lineTo(P.x+P.lookDir*420,P.y-24+30);c.fill();c.font='22px serif';c.fillText('👁️',P.x+P.lookDir*26,P.y-42)}
+    if(Game.hintT>0&&Game.hint&&Game.hint.arrows){c.fillStyle='#ffe14d';c.strokeStyle='#a07800';c.lineWidth=2;c.font='bold 30px sans-serif';const off=(Game.time*40)%40;for(let y=P.y-40-off;y>CFG.goalY+10;y-=40)c.fillText('⬆',P.x,y)}
+    if(P.hand>0&&P.handAge<1.2){c.font='24px serif';c.fillText('✋',P.x+22,P.y-40)}
+    this.weather(c,lv);this.kid(c,P.x,P.y+14,1.35,{look:P.lookDir,hand:P.hand>0,t:Game.time,mv:P.mv});this.confetti(c);
+  },
+  scenery(c){ // decorations: trees, flowers, clouds, bouncing school, butterfly
+    const t=Game.time;c.textAlign='center';c.fillStyle='#8fd36a';c.fillRect(0,0,800,36);
+    c.font='34px serif';[40,150,260,540,650,760].forEach((x,i)=>c.fillText(i%2?'🌳':'🌲',x,64));
+    c.font='22px serif';[70,200,330,470,600,730].forEach((x,i)=>c.fillText('🌷',x,116+Math.sin(t*3+i)*2));
+    c.globalAlpha=.85;c.font='34px serif';for(let i=0;i<3;i++)c.fillText('☁️',(t*14+i*320)%960-80,26+i*5);c.globalAlpha=1;
+    c.font='52px serif';c.fillText('🏫',400,76+Math.sin(t*3)*3);c.font='bold 14px sans-serif';c.fillStyle='#4a4a4a';c.fillText('GOAL: reach the school!',400,96);
+    c.font='40px serif';c.fillText('🏠',90,440);c.font='22px serif';[200,560,700].forEach((x,i)=>c.fillText('🌼',x,470+Math.sin(t*3+i)*2));c.font='28px serif';c.fillText('🦋',(t*40)%900,440+Math.sin(t*4)*10);
+  },
+  confetti(c){if(!Game.fx)return;const dt=Game.time-Game.fxT;for(const f of Game.fx){const y=f.y+f.v*dt;if(y<510){c.fillStyle=f.c;c.fillRect(f.x+Math.sin(dt*3+f.x)*12,y,f.r,f.r*1.6)}}},
+  intro(c){ // opening animation + level-select backdrop
+    const t=Game.time,a=t-Game.introT,E=x=>Math.max(0,Math.min(1,x));c.textAlign='center';
+    const gr=c.createLinearGradient(0,0,0,500);gr.addColorStop(0,'#6ec6ff');gr.addColorStop(1,'#e3f6ff');c.fillStyle=gr;c.fillRect(0,0,800,500);
+    c.font=(70+Math.sin(t*2)*4)+'px serif';c.fillText('☀️',690,90);
+    c.font='44px serif';for(let i=0;i<4;i++)c.fillText('☁️',(t*18+i*260)%1000-100,70+i%2*50);
+    c.fillStyle='#7ed957';c.beginPath();c.ellipse(150,340,320,110,0,0,7);c.fill();c.fillStyle='#62c24a';c.beginPath();c.ellipse(620,350,380,120,0,0,7);c.fill();
+    c.font='40px serif';[60,200,560,720].forEach((x,i)=>c.fillText('🌳',x,310+i%2*8));
+    c.fillStyle='#5b6068';c.fillRect(0,338,800,94);c.strokeStyle='#fff';c.lineWidth=3;c.setLineDash([24,18]);c.beginPath();c.moveTo(0,385);c.lineTo(800,385);c.stroke();c.setLineDash([]);
+    [[0,362,1,'#e8453c',70],[1,410,-1,'#3aa655',90],[2,362,1,'#f5a623',50],[3,410,-1,'#8e5bd6',60]].forEach(([i,y,d,col,sp])=>this.car(c,{x:((t*sp*d+i*260)%1000+1000)%1000-100,w:80,dir:d,col,lane:{cy:y}}));
+    c.fillStyle='#d8d0bf';c.fillRect(0,432,800,68);c.font='22px serif';[30,130,250,520,640,760].forEach((x,i)=>c.fillText(i%2?'🌷':'🌼',x,460+Math.sin(t*3+i)*2));
+    c.font='34px serif';c.fillText('🚦',740,470);c.fillText('🐕',(t*40)%900-50,490);
+    const k=1-Math.pow(1-E(a/1.2),3);this.kid(c,-80+k*480,484-Math.abs(Math.sin(t*4))*8*k,4.2,{look:Math.sin(t*2),hand:Math.floor(t*2)%2===0,t,mv:k<1});
+    if(Game.mode!=='intro')return;
+    c.font='bold 66px "Trebuchet MS",sans-serif';const T='Cross Safe!',w=[...T].map(ch=>c.measureText(ch).width);let x=400-w.reduce((s,v)=>s+v,0)/2;
+    [...T].forEach((ch,i)=>{const p=E((a-.2-i*.08)/.5),y=130-(1-p)*320+Math.sin(t*3+i)*5*p;c.lineWidth=10;c.lineJoin='round';c.strokeStyle='#fff';c.textAlign='left';c.strokeText(ch,x,y);c.fillStyle='hsl('+(i*36)+',85%,52%)';c.fillText(ch,x,y);x+=w[i]});
+    c.textAlign='center';c.globalAlpha=E(a-1.3);c.font='bold 26px "Trebuchet MS",sans-serif';c.lineWidth=6;c.strokeStyle='#fff';c.strokeText('Learn to cross the street safely!',400,185);c.fillStyle='#14365c';c.fillText('Learn to cross the street safely!',400,185);c.globalAlpha=1;
+  },
+  weather(c,lv){
+    if(lv.wx==='night'||lv.wx==='both'){c.fillStyle='rgba(6,10,40,.5)';c.fillRect(0,0,800,500);
+      for(const k of Traffic.cars){if(lv.van&&Player.y>CFG.hideBelow&&k.lane.id==='near'&&k.x+k.w>CFG.blind.x1&&k.x<CFG.blind.x2)continue;
+        const hx=k.dir<0?k.x:k.x+k.w,y=k.lane.cy;c.fillStyle='rgba(255,240,150,.35)';c.beginPath();c.moveTo(hx,y-8);c.lineTo(hx+k.dir*90,y-26);c.lineTo(hx+k.dir*90,y+26);c.lineTo(hx,y+8);c.fill()}}
+    if(lv.wx==='rain'||lv.wx==='both'){c.strokeStyle='rgba(180,210,255,.55)';c.lineWidth=1.5;c.beginPath();for(let i=0;i<90;i++){const x=(i*97+Game.time*120)%800,y=(i*53+Game.time*500)%500;c.moveTo(x,y);c.lineTo(x-4,y+12)}c.stroke()}
+  },
+  render1(k){this.car(g,k)}
+};
+
+/* ===== 11. UI: panels, toast, shop ===== */
+const UI={
+  panel(title,body,btns){
+    $('pt').textContent=title;$('panel').className=title?'':'intro';
+    const n=typeof body==='string'?Object.assign(document.createElement('div'),{innerHTML:body}):body;$('pb').replaceChildren(n);
+    $('pbtn').replaceChildren(...btns.map(([l,f,alt])=>{const b=document.createElement('button');b.className='b'+(alt?' alt':'');b.textContent=l;b.onclick=f;return b}));$('panel').hidden=false;
+  },
+  hide(){$('panel').hidden=true},
+  toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(this.tt);this.tt=setTimeout(()=>t.style.display='none',3500)},
+  hudUpdate(){$('coins').textContent='🪙 '+Store.s.coins;$('lvl').textContent=Game.mode==='play'?CFG.levels[Game.lvl].name:'Cross Safe!'},
+  intro(){Game.mode='intro';Game.introT=Game.time;this.hudUpdate();this.panel('','',[["▶ Let's Play!",()=>{Voice.beep(523,.1);Voice.beep(659,.1,.1);Voice.beep(784,.2,.2);this.menu()}],['👕 Wardrobe',()=>this.shop(),1]])},
+  menu(){
+    Game.mode='menu';this.hudUpdate();
+    this.panel('Choose a level 🚸','Cross safely to earn ⭐ and 🪙!',
+      [...CFG.levels.map((l,i)=>i<Store.s.unlocked?['▶ '+l.name,()=>Game.start(i)]:['🔒 '+l.name,()=>UI.toast('Finish the previous level first!'),1]),['👕 Wardrobe shop',()=>this.shop(),1]]);
+  },
+  shop(){
+    const S=Store.s,root=document.createElement('div'),pv=document.createElement('canvas');pv.width=140;pv.height=130;
+    const pg=pv.getContext('2d');Render.kid(pg,70,118,3.6,{look:0,hand:0,t:0});root.append(pv,Object.assign(document.createElement('div'),{innerHTML:'<b>🪙 '+S.coins+'</b>'}));
+    const grid=document.createElement('div');grid.className='grid';
+    const item=(it,kind)=>{
+      const owned=S.owned.includes(it.id),on=kind==='top'?S.top===it.id:S.acc.includes(it.id),b=document.createElement('button');
+      b.className='b'+(on?' on':owned?'':' lock');b.textContent=it.icon+' '+it.name+(on?' ✔':owned?'':' · '+it.price+'🪙');
+      b.onclick=()=>{
+        if(!owned){if(S.coins<it.price)return UI.toast('Not enough coins yet. Cross the street safely to earn more!');S.coins-=it.price;S.owned.push(it.id)}
+        if(kind==='top')S.top=it.id;else S.acc=on?S.acc.filter(a=>a!==it.id):[...S.acc,it.id];
+        Store.save();this.hudUpdate();this.shop();
+      };grid.append(b)};
+    CFG.tops.forEach(t=>item(t,'top'));CFG.accs.forEach(a=>item(a,'acc'));
+    root.append(grid);this.panel('👕 Wardrobe',root,[['Back',()=>this.menu(),1]]);
+  }
+};
+
+/* ===== 12. GAME: loop, state, win / crash flow ===== */
+const Game={lvl:0,mode:'menu',paused:false,time:0,hintT:0,hint:null,last:0,
+  start(l){this.lvl=l;Signal.reset();Traffic.reset();Player.reset();this.paused=false;this.mode='play';this.hintT=0;this.fx=null;Hint.clear();UI.hide();UI.hudUpdate();UI.toast(CFG.levels[l].tip)},
+  act(a){
+    if(this.mode!=='play'||this.paused)return;
+    if(a!=='hint')Voice.beep(a==='hand'?880:600,.06);if(a==='lookL')Player.look('L');else if(a==='lookR')Player.look('R');else if(a==='hand')Player.raise();else if(a==='hint')Hint.show();
+  },
+  warn(text,say){this.paused=true;Voice.say(say||text);UI.panel('⚠️ Stop!',text,[['OK',()=>{Player.y=CFG.curbY+14;Player.onRoad=false;this.paused=false;UI.hide()}]])},
+  crash(){
+    this.paused=true;const r=Rules.crashReason();Voice.beep(196,.3);Voice.say(r);
+    UI.panel('Oops!','<p>'+r+'</p><p>No worries, everyone learns by trying again! 💙</p>',[['🔁 Try Again',()=>this.start(this.lvl)],['Menu',()=>UI.menu(),1]]);
+  },
+  win(){
+    this.paused=true;const rows=Rules.score(),total=rows.reduce((a,r)=>a+r[1],0),coins=Math.round(total/5);
+    Store.s.coins+=coins;Store.s.unlocked=Math.max(Store.s.unlocked,this.lvl+2);Store.save();UI.hudUpdate();
+    this.fx=Array.from({length:80},()=>({x:Math.random()*800,y:-Math.random()*400,v:90+Math.random()*130,c:'hsl('+(Math.random()*360|0)+',90%,60%)',r:3+Math.random()*5}));this.fxT=this.time;[523,659,784,1047].forEach((f,i)=>Voice.beep(f,.15,i*.12));
+    const html='<p style="font-size:34px;margin:0">'+'⭐'.repeat(total>=100?3:total>=70?2:1)+'</p><p>🎉 You crossed safely!</p><ul>'+rows.map(r=>'<li>'+r[0]+': <b>+'+r[1]+'</b></li>').join('')+'</ul><p>Score: <b>'+total+'</b> · Coins earned: <b>🪙 '+coins+'</b></p>';
+    Voice.say('Great job! You crossed safely and earned '+coins+' coins.');
+    const b=[];if(this.lvl<CFG.levels.length-1)b.push(['Next level ▶',()=>this.start(this.lvl+1)]);
+    b.push(['🔁 Play again',()=>this.start(this.lvl),1],['👕 Shop',()=>UI.shop(),1],['Menu',()=>UI.menu(),1]);UI.panel('⭐ Well done!',html,b);
+  },
+  update(dt){
+    const lv=CFG.levels[this.lvl];
+    if(lv.signal)Signal.update(dt);Player.update(dt);
+    Traffic.update(dt,{stop:L=>Rules.mustStop(L),rushOK:lv.signal&&Signal.color!=='red',lv});
+    if(!Player.onRoad&&Player.y<CFG.curbY)Rules.onEnter();
+    else if(Player.onRoad&&Player.y>=CFG.curbY+4){Player.onRoad=false}
+    if(this.paused)return;
+    if(Player.y<CFG.curbY&&Traffic.hits(Player.x,Player.y))return this.crash();
+    if(Player.y<=CFG.goalY)this.win();
+    if(this.hintT>0){this.hintT-=dt;if(this.hintT<=0)Hint.clear()}
+  },
+  loop(ts){
+    const dt=Math.min(.05,(ts-this.last)/1000||0);this.last=ts;this.time+=dt;
+    if(this.mode==='play'&&!this.paused)this.update(dt);
+    Render.draw();requestAnimationFrame(t=>this.loop(t));
+  }
+};
+
+Store.load();Input.init();UI.intro();requestAnimationFrame(t=>Game.loop(t));
+</script></body></html>
